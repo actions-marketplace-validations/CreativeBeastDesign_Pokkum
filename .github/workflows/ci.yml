@@ -85,7 +85,7 @@ jobs:
       # fails if they drift.
       - name: Run golangci-lint
         if: ${{ !cancelled() }}
-        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2 run ./...
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
 
       - name: Run govulncheck
         if: ${{ !cancelled() }}
@@ -282,10 +282,11 @@ jobs:
             exit 1
           fi
           passed="$(grep -c -- '--- PASS: TestRuntimeSmoke' runtime-smoke.log || true)"
-          # Layered (bun), static, and --runtime=node. Raise this floor when a
-          # smoke test is added; never lower it to make a red run green.
-          if [ "$passed" -lt 3 ]; then
-            echo "::error::only $passed runtime smoke tests passed, expected at least 3"
+          # Layered (bun), static, --runtime=node, and layered on adapter-node 6.
+          # Raise this floor when a smoke test is added; never lower it to make
+          # a red run green.
+          if [ "$passed" -lt 5 ]; then
+            echo "::error::only $passed runtime smoke tests passed, expected at least 5"
             exit 1
           fi
           echo "runtime smoke tests passed: $passed"
@@ -434,11 +435,24 @@ jobs:
       # Built out of a copy, never in testdata/. A build writes .svelte-kit/ and
       # build/ into its project directory, and a fixture directory shared across
       # packages must not be mutated by anything (Lessons.md, 2026-08-19).
+      #
+      # Deliberately NO `bun install` here. The copy is exactly what a consumer's
+      # workflow hands the action after actions/checkout — source, lockfile, no
+      # node_modules — and that is the shape that failed for a real project on
+      # 2026-09-12 while this job stayed green, because this step used to run
+      # the install the action's own Quickstart never told anyone to add. The
+      # CLI now installs the project's dependencies itself when node_modules is
+      # absent; this job is the end-to-end proof, so re-adding an install here
+      # would silently take that coverage away again. The guard below makes
+      # that precondition explicit rather than assumed.
       - name: Stage a Fixture Project
         run: |
           set -euo pipefail
           cp -R testdata/fixtures/sveltekit-adapter-node "$RUNNER_TEMP/app"
-          (cd "$RUNNER_TEMP/app" && bun install --frozen-lockfile)
+          if [ -e "$RUNNER_TEMP/app/node_modules" ]; then
+            echo "::error::staged fixture unexpectedly has node_modules; this job must exercise an uninstalled checkout"
+            exit 1
+          fi
 
       # output: tarball is what makes this runnable on a PR at all — it
       # exercises the whole pipeline (resolve base, build, package, index, SBOM,

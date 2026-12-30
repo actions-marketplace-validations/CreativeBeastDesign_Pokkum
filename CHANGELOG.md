@@ -7,7 +7,203 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+## [v1.5.1] — 2026-12-09
+
+### Fixed
+
+- **SvelteKit 3 apps on a released `@sveltejs/adapter-node` 6.0.x build again.** v1.4.0 through
+  v1.5.0 failed every such build in the SvelteKit build step with "has no recognizable
+  prerendered or client path pattern". The SvelteKit 3 support in those releases was written
+  against an adapter-node 6 release candidate; 6.0.x forwards `build/handler.js` through two
+  re-export modules (`export * from`) and writes the client and prerendered paths as template
+  literals. Pokkum now follows the handler's re-exports through any number of modules (up to 8,
+  only to files inside the build output) and recognises the template-literal and concatenated
+  path forms as well as `path.join`. adapter-node 5 and the 6.0 release candidates keep working.
+- **`read()` from `$app/server` finds client assets in adapter-node 5 images.** adapter-node 5
+  resolves the directory `read()` reads from as a template literal, which the patch did not
+  rewrite, so it looked in `/app/server/client`. It now reads `POKKUM_CLIENT_DIR` like the asset
+  handler does.
+- **The error is specific when the handler still cannot be patched.** It lists each module
+  reached from `handler.js`, the re-export statements found in it, and why any was not followed,
+  so a future adapter change can be diagnosed from the build log.
+
+### Security
+
+- **Built with Go 1.27.4** (from 1.27.3), which fixes GO-2026-6859 in `net/http`, and with
+  OpenTelemetry Go 1.47.0 (from 1.45.0), which fixes GO-2026-6974. Both were reachable from
+  Pokkum's code, and the v1.5.0 binaries were built before the fixes.
+
+## [v1.5.0] — 2026-12-06
+
+Smaller images, cheaper deploys, and a vulnerability scanner that now sees what trivy sees.
+
+### Changed
+
+- **Default Bun runtime raised to 1.4.5** (from 1.4.4), which fixes GHSA-p268-p2w7-qr8x, a HIGH
+  use-after-free in Bun's bundled HTTP/3 stack. Images built without `--bun-version` get a new
+  Bun layer. 1.4.5's checksums are pinned and were GPG-verified.
+- **Leaner default base for Bun builds.** When `base` is unset and nothing in your dependency
+  trees needs a library beyond glibc, Pokkum now builds on `distroless/base-nossl-debian12`
+  (about 9 MB smaller, and without OpenSSL, the source of the default base's only HIGH CVE).
+  Pokkum checks your production dependencies before the build and the actual build output
+  after it. If a native addon needs `libstdc++` or another library, the build fails and names
+  it; set `base: distroless` to keep `cc-debian12`. Offline and hermetic builds keep the base
+  they have pinned. `pokkum init` no longer writes `base: distroless`
+  into new configs, so new projects get this default.
+- **Dependency layers are stable across commits.** `node_modules`, `vendor` and `native` no
+  longer take the commit time as their timestamp, so a commit that only changes app code
+  re-uploads and re-pulls only the app layers.
+- **Smaller cached layers.** The Bun, `pokkum-init` and `pokkum-static` layers are compressed
+  harder, about 5 MB less to pull per platform. The first build after upgrading recompresses
+  the Bun layer once. `pokkum-init` and `pokkum-static` are built without HTTP/2 support,
+  which they never used (about 0.5 MB each).
+- **`--strategy=static` writes `.zst` sidecars only on request** (`--precompress-zstd`).
+  `pokkum-static` prefers Brotli or gzip, so they were almost never served; leaving them out
+  shrinks the asset layer by about 25%.
+- **Unreachable `node_modules` JavaScript is left out.** For packages with an `exports` map,
+  files nothing can load (CDN/UMD bundles, alternate builds, tests) are no longer shipped;
+  packages without `exports` or with a computed `require()` stay whole. `--no-prune-unreachable`
+  keeps everything.
+- **Server source maps leave the image.** Layered images no longer ship adapter-node's `*.map`
+  files unless `--sourcemap` is set; they are kept in `.pokkum/sourcemaps/` and, on push,
+  attached to the image as an OCI referrer. Together with the pruning above: 150.4 → 143.9 MB
+  on the benchmark app.
+- **Layers are ordered by how often they change**: dependencies before app code, so an
+  app-only deploy reuses more of what nodes already have.
+- **Precompressed copies only when worth it**: a `.gz`/`.br` is written only if it saves at
+  least 1 KB and 10%. `.zst` sidecars for `--strategy=static` are back as an opt-in
+  (`--precompress-zstd`).
+- **`--base chainguard` checks your native addons** against what `glibc-dynamic` provides
+  (it has `libstdc++`, but no `libssl` or `libgomp`) and fails the build naming the library,
+  instead of shipping an image that cannot start.
+- **Faster readiness and 304s.** `pokkum-init` probes the app every 150 ms until it is first
+  ready; `pokkum-static` answers a matching `If-None-Match` without touching the file.
+- **The GitHub Action caches the CLI archive** per version; it is still verified against the
+  release checksums on every run.
+- **`--fail-on-cve` gates on fixable findings.** A finding with no fixed version no longer
+  fails the build; it is reported, and `--fail-on-unfixed` (`security.fail_on_unfixed`,
+  `POKKUM_FAIL_ON_UNFIXED`) restores the strict gate. `pokkum doctor` applies the same
+  policy, and `pokkum base check` shows the fixable maximum and unfixed findings separately.
+- **Unchanged builds can reuse the last scan.** When the base digest, platforms, Bun version,
+  scanner and advisory data, VEX exemptions and gate policy are all unchanged and the scan is under 24 hours old,
+  Pokkum offers to reuse it (`[Y/n]` on a terminal). Push builds always rescan. `--rescan`
+  forces a scan; `--reuse-scan` / `POKKUM_REUSE_SCAN=1` accepts reuse without asking.
+- **Faster builds**: the vulnerability scan runs alongside preparation, the SBOM alongside
+  publishing, and base-image layers are kept in a verified local blob cache, so a warm locked
+  build makes no registry requests for the base (18.0 s → 11.0 s on the benchmark app).
+  `--no-base-cache` / `POKKUM_NO_BASE_CACHE` turns it off; `POKKUM_BASE_CACHE_MAX_MB` caps it
+  (default 2 GiB).
+
+### Fixed
+
+- **`pokkum base update` could move static builds onto a glibc base.** Static builds and
+  `--hardened` builds shared one `pokkum.lock` entry, so updating it switched later static
+  builds from `chainguard/static` (8 MB) to `glibc-dynamic` (16 MB) without warning. Static
+  builds now have their own `chainguard-static` preset. A lock entry for a different image is
+  no longer trusted for any preset.
+- **The image scanner missed Debian library CVEs and rated every Debian finding "medium".**
+  It looked up binary packages (`libssl3`) where the vulnerability database lists source
+  packages (`openssl`), and never read the severity or fix version of a match. It now reports
+  the same findings as trivy on distroless bases, with real severities and fixed versions.
+  **If you use `--fail-on-cve` with a Debian base, expect it to fail where it passed before:**
+  the scanner now sees CVEs it previously missed. Where Debian has not yet rated a CVE, Pokkum
+  uses its CVSS score, which can be higher than trivy's rating.
+- The layer cache now includes the compressor version and settings in its key, so an upgrade
+  can no longer reuse layers compressed by the old one.
+
+### Security
+
+- Refreshed the embedded advisory snapshot (6 new SvelteKit and Bun advisories).
+
+## [v1.4.0] — 2026-10-26
+
+Apps can now decide when their container is ready, and `pokkum upgrade` tells you what to run
+when it cannot replace itself.
+
+### Added
+
+- **App-controlled readiness.** Add a `src/routes/api/ready/+server.ts` route and `/readyz`
+  follows it: `pokkum-init` sends it a GET once a second, and the pod is ready only while it
+  answers 2xx. Use it to hold traffic until migrations finish or a database is reachable.
+  `pokkum build` detects the route and bakes `POKKUM_READY_PATH` into the image;
+  `image.ready_path` / `--ready-path` choose another path, and `off` opts out. **Projects without
+  the route are unaffected**: nothing is written, and `/readyz` remains a check that the app port
+  is open. `/healthz` is unchanged. `pokkum guide readiness` covers when to use it and when not to.
+
+### Fixed
+
+- **`pokkum upgrade` failed with a bare "permission denied" on a root-owned install.** An
+  `install.sh` install into `/usr/local/bin` with `sudo` is owned by root, and the upgrade
+  failed only after downloading the release. It now checks the install directory first and
+  says to run `sudo pokkum upgrade`. A Homebrew or npm install is now pointed at
+  `brew upgrade pokkum` / `npm install -g @pokkum/cli@latest` instead of being overwritten
+  in place, which left the package manager recording the old version.
+
+## [v1.3.1] — 2026-10-25
+
+The `v1.3.0` tag exists but was never released: its release pipeline failed while signing,
+before anything was published (see Fixed below). v1.3.1 is that release.
+
+A security and maintenance release. `pokkum build` now works on a fresh CI checkout, the
+default Bun runtime moves to 1.4.4, and the vulnerability scanner checks real advisories
+against the Bun version an image actually ships. **Every image rebuilt with this release
+gets a new digest**, from the new Bun layer and the rebuilt PID-1 binaries.
+
+### Security
+
+- **The scanner's offline toolchain advisories were placeholders, not real advisories.** The two
+  built-in entries (`GHSA-bun-1.1.0`, `GHSA-sveltekit-2.3.0`) had IDs no advisory database ever
+  issued. They are replaced by a snapshot of 24 real, published advisories for Bun and
+  `@sveltejs/kit` from OSV.dev and GitHub's `oven-sh/bun` advisories, regenerated with
+  `make advisories`. This is also the only place Pokkum finds Bun runtime advisories online,
+  since most are not in OSV. Expect findings that were not reported before: for example, Bun
+  below 1.4.4 now reports three real high-severity advisories.
+- **The Bun the image ships was never checked.** `pokkum scan` checked the default Bun even when
+  the build used another `--bun-version`, and the build's `--fail-on-cve` gate only scanned the
+  base image, which does not contain Bun at all. `pokkum scan --bun-version` now names the
+  version to check, and the build gate checks the Bun version it embeds. A `--bun-binary` is not
+  checked, since Pokkum cannot know its version.
+
+### Changed
+
+- **Default Bun runtime raised from 1.2.2 to 1.4.4.** Images built without `--bun-version`
+  now embed Bun 1.4.4, so their Bun layer — and therefore their digest — changes. To keep the
+  previous runtime, pass `--bun-version 1.2.2`; it stays in the statically pinned checksum
+  table, which now also covers 1.4.0–1.4.4 (each GPG-verified against Bun's signed release
+  manifest before being pinned).
+- **Go toolchain raised to 1.27.3** (Go security patch releases), and the embedded
+  `pokkum-init`/`pokkum-static` PID-1 binaries rebuilt with it. Their layers get new bytes, so
+  every image rebuilt after this release gets a new digest.
+- **Vulnerable indirect dependencies updated:** `golang.org/x/net` 0.61.0 and
+  `google.golang.org/grpc` 1.84.0 fix six reachable HTTP/2 advisories (GO-2026-6348, -6603,
+  -6610, -6611, -6612, -6617).
+- Dependency updates: `go-containerregistry` 0.22.1, `klauspost/compress` 1.20.3,
+  `docker/cli` 29.9.2, `moby/moby/client` 0.6.2, `ProtonMail/go-crypto` 1.5.2,
+  `sigstore/protobuf-specs` 0.5.2 and smaller bumps. Release tooling: cosign 3.1.4,
+  golangci-lint 2.15.0, `slsa-github-generator` 2.1.0.
+
+### Fixed
+
+- **Release signing failed with cosign 3.1.4.** The signing script checked for
+  `--use-signing-config` by searching cosign's `--help`, and 3.1.4 hides that deprecated flag
+  while still accepting it. The script now asks cosign to parse the flag instead.
+- **`pokkum build` failed on every fresh CI checkout.** The SvelteKit build relied on the
+  project's `node_modules` already existing, which is always true on a developer machine and
+  never true after `actions/checkout` — so a real project following the GitHub Action
+  Quickstart exactly failed on its first run with `Could not resolve '@sveltejs/kit/vite'`.
+  `--dry-run` did not catch it (it returns before the build), and neither did the test suite
+  (no test ran a build against a project without `node_modules`).
+
+  `pokkum build` now installs the project's own dependencies when `node_modules` is absent —
+  `bun install --no-save`, with `--frozen-lockfile` when a lockfile is present — before the
+  SvelteKit build. An existing `node_modules` is never touched; `--hermetic` never installs
+  (a missing tree is still refused at preflight, unchanged); and a failed install is reported
+  as Pokkum's own attempt with bun's diagnosis attached, not as a build failure.
+
+### Added
+
+- `pokkum build --no-install`: opt out of the automatic install and fail fast when
+  `node_modules` is missing, for pipelines that manage their own install step.
 
 ## [v1.2.1] — 2026-09-09
 

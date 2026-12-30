@@ -21,6 +21,27 @@ carries the *why* that the checklist row compresses away.
 ## The recurring classes, largest first
 
 
+### CI-only check with no local counterpart (verify green, CI red)
+
+- `2026-10-26` — The vendor-cancellation flake recurred in the sibling test the September fix never touched (`sleep 3` clock, and a start marker written before the fork it announced). Read before fixing any flaky test: sweep every test with the same fixture shape. Row 26.
+
+- `2026-10-25` — Bumping cosign broke the v1.3.0 release: the signing script grepped `--help` for a flag 3.1.4 deprecated (hidden, still accepted); the pin was checked against the installer, never against the script. Released as v1.3.1, since the proxy had already seen `v1.3.0`. Read before bumping any release-tool pin. Row 48.
+- `2026-10-25` — A dependency update passed `make verify` and failed CI's govulncheck step (new advisories against indirect `x/net`/`grpc`). `make verify` now runs `make vulncheck`. See also the 2026-08-15 golangci-lint entry. Read before any dependency update, or before adding a CI step. Checklist row 8.
+
+
+### security check with a stand-in subject or stand-in data (default constant, neighbouring artifact, hand-typed advisories) (2)
+
+- `2026-10-25` — The scanner's built-in advisories were invented (`GHSA-bun-1.1.0`), Bun's real advisories were invisible even online, `pokkum scan` checked the default Bun instead of `--bun-version`, and the build's CVE gate scanned only the base image, which never contains the shipped Bun. Read before touching `internal/adapters/scanner`, any `Default*` constant on a security path, or any reference data a check matches against. Checklist rows 75, 52, 34.
+- `2026-08-21` — `pokkum scan` fabricated a CVE against a version the project does not use (the predecessor: fixed the fallback, left the fake table). Row 52.
+
+
+### environment-assumption / silent-precondition (dev machine has it, CI never does) (2)
+
+- `2026-10-25` — `pokkum upgrade` assumed it could rewrite its own directory: a `sudo` install failed with bare EACCES after downloading, and a Homebrew/npm install was overwritten in place behind the package manager's back. Read before any self-modifying command. Row 74.
+
+- `2026-09-12` — `pokkum build` relied on `<project>/node_modules` already existing, which every developer machine has and no CI runner does after `actions/checkout`, so the GitHub Action Quickstart failed on its first run for a real project while the suite stayed green (live fixtures symlinked a real tree back in; fake-bun tests never needed one; `--dry-run` returns before the stage; the action's own CI self-test ran an install step the Quickstart never documented). Read before invoking any subprocess with `cmd.Dir` set to the user's project, before adding a fixture helper that symlinks or pre-builds generated state, and before adding a setup step to a CI job whose purpose is validating a documented workflow. Checklist row 74.
+
+
 ### silent no-op from picking the wrong near-identical function, or from a load-bearing fallback (1)
 
 - `2026-09-09` — **boundary (serialization flag changed a verdict)** — `--output json` made failing commands exit 0 while text mode exited 1, so a CI gate passed on a red run. 13 sites across 6 commands, all `return jsonutils.WriteError(...)` (which returns the WRITE result, hence nil on success); one test actively defended the behaviour with a written rationale. Checklist rows 73 and 57.
@@ -30,7 +51,9 @@ carries the *why* that the checklist row compresses away.
 
 - `2026-09-09` — A classifier of "what SvelteKit cannot prerender" got two of four rules wrong (every `+server.*`; every server `load`) and missed a fifth, because the rules were inferred rather than read. The authoritative set is four `throw`s in `@sveltejs/kit`, one grep away. Exposed by running the classifier over the repo's own fixtures and finding it called `sveltekit-basic` unbuildable while `static_e2e_test.go` builds that exact fixture. Read before writing code that encodes what another tool accepts or rejects, and before putting a gate on top of any existing classifier.
 
-### parsing user-authored source (comments/strings are not code) (3)
+### parsing user-authored source (comments/strings are not code) (4)
+
+- `2026-10-25` — A `[^{}]*` regex for `paths: { … }` failed on a template-literal base and read it as "no base", which would have baked a readiness path that 404s forever. Caught by its test before shipping. Row 69.
 
 - `2026-09-09` — A commented-out `kit.files.routes` beat the real one in `bunexec.resolveRoutesDir`, the THIRD site in this repo fooled by a bare regex over JS/TS source — after the class had already been fixed twice and two working comment/string scanners already existed in `sveltekitutils`. Read before writing any `regexp`/`strings.Index` against a file a user wrote; the answer is `stripJSComments` (matcher needs string contents) or `blankJSStringsAndComments` (matching an identifier), never a new scanner. See also the two originals below (2026-08-16 `fallback:`, 2026-08-17 `sveltekit(`).
 - `2026-08-17` — `TransformViteConfig` rewrote `sveltekit(` inside comments and string literals; fixed with real lexical scanners.
@@ -61,7 +84,9 @@ carries the *why* that the checklist row compresses away.
 
 - `2026-09-05` — Two platforms stripped and tarred the same directory concurrently. `striputils` had no lock at all while `precompressutils` had one, and even the lock would not have been enough: it orders writers against writers, never writers against readers. The fix is a build-scoped memo so the work happens once. Read before adding any step that mutates a shared directory in place inside the per-platform fan-out.
 
-### self-invalidating cache key / unobservable-by-construction (1)
+### self-invalidating cache key / unobservable-by-construction (2)
+
+- `2026-12-05` — The layer cache key omitted encoder version and level, and the packager/integration goldens read the developer's real `POKKUM_CACHE_DIR` — a compression change could not move a golden. Read before touching `layercacheutils`, compression settings, or any golden test. Row 28.
 
 - `2026-09-05` — The remote build cache could never hit, on any project, since it shipped: `pokkum.lock` was hashed as project source, but the build stamps `time.Now()` into that file before computing the hash. Invisible because a cache that never hits looks exactly like one that correctly misses. Read before adding any path to a content-addressed key, and before shipping any optimisation whose failure mode is "silently does nothing".
 
@@ -127,7 +152,9 @@ carries the *why* that the checklist row compresses away.
 - `2026-08-16` — `patchPrerenderedHandler`'s "real fixture" regression tests exercised the wrong artifact — the 
 - `2026-08-16` — Multi-platform Static/Layered builds silently collided on a zero-value platform key
 
-### determinism (9)
+### determinism (10)
+
+- `2026-12-05` — node_modules/vendor/native layers were stamped with SOURCE_DATE_EPOCH, so every app-only commit re-pushed the whole dependency tree; 1675d4c had fixed only the binary layers. Read before changing any layer's timestamp. Row 31.
 
 - `2026-09-01` — The first build of any project produced a different image digest from every later build, becaus
 - `2026-08-22` — Sorting the output hid a nondeterministic choice of what went into it
@@ -191,12 +218,18 @@ carries the *why* that the checklist row compresses away.
 - `2026-08-22` — The reproducibility fix reached only misconfigured projects, because the passthrough path got t
 - `2026-08-21` — Every project whose vite.config.ts calls sveltekit() directly produced unreproducible images, b
 
-### fixture fidelity (2)
+### fixture fidelity (4)
+
+- `2026-12-09` — SvelteKit 3 support was verified against adapter-node `6.0.0-next.10`; every released 6.0.x (multi-level `export *` barrel, template-literal paths) failed the handler patch in v1.4.0–v1.5.0. Read before parsing any third-party generated output, or pinning a fixture to a pre-release. Row 12.
+
+- `2026-12-05` — The image scanner queried OSV by binary package (`libssl3`) where OSV keys Debian by source (`openssl`), scored `querybatch` stubs (no severity → always "medium"), parsed CVSS vectors as floats and took another release's fix version; the mock encoded the same shape. Read before touching `internal/adapters/scanner` or mocking any external API. Rows 50, 71.
 
 - `2026-08-21` — The only test that boots a produced image passed throughout the startup-attestation outage, bec
 - `2026-08-17` — Every `--strategy=layered` (default) image was missing its own entrypoint (`/app/server/index.j
 
-### cache-key granularity (2)
+### cache-key granularity (3)
+
+- `2026-12-05` — Two chainguard images (static, `--hardened`) shared one `pokkum.lock` slot, and the ref-identity guard ran only for `custom`; `base update` moved static builds onto glibc (8 → 16 MB). Read before adding a preset or touching `lookupLockedBase`. Row 38.
 
 - `2026-08-19` — Making custom `--base` lock slots per-reference silently unhooked `pokkum base check` and `Reco
 - `2026-08-19` — Every custom `--base` reference shared one `pokkum.lock` slot, so resolving a second custom bas
@@ -211,7 +244,9 @@ carries the *why* that the checklist row compresses away.
 - `2026-08-18` — `--hermetic`'s pathname-Unix-socket gap: researched a full fix, deliberately shipped a narrower
 - `2026-08-17` — PR-4's own problem statement ("readiness races the `init` hook") was checked empirically agains
 
-### validation-gap (2)
+### validation-gap (3)
+
+- `2026-12-05` — `pokkum init` wrote `base: distroless` literally, turning the default into an explicit opt-out of the later lean/static defaults. Read before changing `config.GenerateDefault` or making any default context-dependent. Row 76.
 
 - `2026-08-16` — docker.repo (registry ref) was read from config but never validated for shape
 - `2026-08-16` — .pokkum.yaml config validation had three silent-failure gaps: dead Viper wiring, no per-profile
@@ -221,7 +256,9 @@ carries the *why* that the checklist row compresses away.
 - `2026-08-19` — The synthetic static-strategy fixture fabricated the same flat `prerendered/index.html` shape t
 - `2026-08-18` — A regression test asserted the supervisor layer's timestamp equals `SOURCE_DATE_EPOCH` — which 
 
-### seam-untested (2)
+### seam-untested (3)
+
+- `2026-12-05` — The lean-base check was keyed on "Pokkum picked nossl" (explicit nossl unchecked), ignored offline/hermetic, read dev-only host packages (Mach-O rollup on every Mac), and no test drove `core.Build`. Read before touching `internal/core/leanbase.go` or adding any predict-then-verify guard. Row 27.
 
 - `2026-08-19` — `pokkum init` wrote a config `pokkum build` refused, and the binary already contained the valid
 - `2026-08-19` — `pokkum init` closed by recommending a command it had just guaranteed would fail
@@ -305,3 +342,4 @@ carries the *why* that the checklist row compresses away.
 - `2026-08-16` — **external-tool-output (a new subcategory: non-determinism introduced by a *third-party compiler's* output** — Non-deterministic stub-launcher binary: the suspected root cause (ELF build-id) was wrong
 - `2026-08-16` — **parsing (whole-file regex vs scoped match)** — Adversarial review of SPA-fallback config detector: whole-file regex makes `fallback` detection
 - `2026-08-16` — **dead-code** — .pokkum.yaml config validation had three silent-failure gaps: dead Viper wiring, no per-profile
+- `2026-12-06` — **stale-derived-output** — A sidecar for older content survived when the new content stopped compressing (`precompressutils.writeSidecar`); checklist row 77

@@ -41,6 +41,13 @@ type ImageConfig struct {
 	AddressHeader  string `yaml:"address_header,omitempty" json:"address_header,omitempty"`
 	XFFDepth       int    `yaml:"xff_depth,omitempty" json:"xff_depth,omitempty"`
 	BodySizeLimit  string `yaml:"body_size_limit,omitempty" json:"body_size_limit,omitempty"`
+
+	// ReadyPath is the application's own readiness endpoint, polled by
+	// pokkum-init to answer /readyz (see RuntimeConfig.ReadyPath). Unset
+	// means auto-detect: a src/routes/api/ready/+server.(ts|js) route is used
+	// when present, otherwise readiness stays a TCP connect. "off" disables
+	// auto-detection.
+	ReadyPath string `yaml:"ready_path,omitempty" json:"ready_path,omitempty"`
 }
 
 // BuildConfig holds settings that shape what the build produces, as opposed to
@@ -74,6 +81,12 @@ type SecurityConfig struct {
 	AllowIncompleteScans *bool                `yaml:"allow_incomplete_scans,omitempty" json:"allow_incomplete_scans,omitempty"`
 	AllowSecretPatterns  []string             `yaml:"allow_secret_patterns,omitempty" json:"allow_secret_patterns,omitempty"`
 	VEXExemptions        []VEXExemptionConfig `yaml:"vex_exemptions,omitempty" json:"vex_exemptions,omitempty"`
+
+	// FailOnUnfixed makes fail_on_cve count findings with no available fix
+	// too (default false: only fixable findings fail the gate, like
+	// `trivy --ignore-unfixed`). A pointer so a profile can turn it off
+	// again, like AllowIncompleteScans.
+	FailOnUnfixed *bool `yaml:"fail_on_unfixed,omitempty" json:"fail_on_unfixed,omitempty"`
 }
 
 // VEXExemptionConfig is the .pokkum.yaml shape of a VEXExemption — see that

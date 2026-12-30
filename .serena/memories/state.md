@@ -9,6 +9,13 @@ don't append prose; each bullet should stay independently editable. Every
 claim below names the file/symbol/commit that proves it — verify against code
 before trusting a claim that predates the commit it cites.
 
+## Image size, base choice and scanner — 2026-12-05
+- **Base presets**: one preset names one image (`TestFixedPresetsNameDistinctImages`); static's default is `chainguard-static`; the lock ref-identity guard covers every preset (`baseimage.lookupLockedBase`).
+- **Lean base**: implicit default + default Bun layered build → `distroless-nossl` (`core.selectLeanBase`, predicted from `node_modules` before resolution; `verifyLeanBase` re-checks vendor/native/node_modules/Bun after Prepare and fails closed with `ErrBaseImageIncompatible`). Implicit vs explicit is `BaseImageOptions.PresetDefaulted`; `config.GenerateDefault` omits a default base.
+- **Layers**: dependency trees use `packager.dependencyTreeEpoch`; cached binary layers use `effortCached` (gzip Best/zstd BestCompression); cache key = encoder format + levels (`compressionEffort.cacheKey`). Packager/integration `TestMain` isolate `POKKUM_CACHE_DIR`.
+- **Scanner**: OS packages queried by source (`CatalogPackage.OSVQuery`), batch stubs hydrated (`scanner.prefetchRecords`), severity = distro urgency else CVSS v3 vector (`severityFor`, `cvss3BaseScore`); fix version per ecosystem. Matches trivy's finding count on distroless bases; severities can be stricter.
+- **Bun**: default 1.4.5 (GHSA-p268-p2w7-qr8x); DT_NEEDED glibc-only on all three targets.
+
 ## Reproducibility (vite-config injection, SvelteKit 3) — 2026-08-22
 - **Headline fix**: two builds of identical committed source used to produce
   different image digests. Root cause was upstream, not Pokkum's own code:
@@ -61,6 +68,16 @@ before trusting a claim that predates the commit it cites.
   (`tests/integration/sveltekit3_e2e_test.go`), and it also exercises
   `kit.experimental.remoteFunctions: true` end to end (three `.remote.ts`
   files surviving real Vite/Rollup bundling into `app/server/`).
+- **adapter-node 6.0.x (released)** broke the SK3 handler patch again
+  (v1.4.0–v1.5.0, fixed 2026-12-09): `handler.js` is `export *` →
+  `server/handler.js` (`export { t as handler } from`) →
+  `server/adapter-node-handler.js`, and the paths are template literals
+  (`${dir}/client${base}`). `walkHandlerModules` follows re-exports
+  transitively (bounded, inside the build dir only); the matcher recognises
+  join/template/concat forms with any identifier. Fixture
+  `testdata/fixtures/sveltekit-kit3-adapter-node6` (kit 3.1.1,
+  adapter-node 6.0.7), captured output `testdata/adapter-node/bundled-6.0.7`,
+  boot test `TestRuntimeSmoke_LayeredStrategy_AdapterNode6_ServesAssets`.
 - **Fixed `ca23684`**: the remote-functions reproducibility warning
   (`internal/adapters/bunexec/compiler.go`, now `warnIfRemoteOrderingUnfixed`,
   was `warnIfRemoteFunctionsBreakReproducibility`) used to fire
@@ -816,6 +833,33 @@ delegates to it. Advisory only — `pokkum build` does NOT yet refuse
   principle `umount()` it. Closing this needs `capset(2)` to drop the
   capability before the final exec — tracked as a Roadmap follow-up, not
   attempted. See `mem:open_decisions` row 8.
+
+## Automatic project dependency install — shipped 2026-09-12
+- `Prepare` installs the project's OWN `node_modules` (devDependencies
+  included) when `<project>/node_modules` is absent and the build is not
+  hermetic: `bun install --no-save` (+ `--frozen-lockfile` when a lockfile is
+  present; missing lockfile warns and installs unpinned, same stance as the
+  vendor install). `internal/adapters/bunexec/project_install.go`.
+- Distinct from the production vendor install (`vendor_install.go`, stages a
+  prod-only tree under `.pokkum/vendor` for the image). Runs synchronously
+  BEFORE the vendor dispatch and after the adapter fail-fast check; the build
+  needs the tree before `cmd.Start()`.
+- Trigger is PRESENCE, not a content-hash stamp: an existing tree (symlinked,
+  cached, `bun link`ed) is never touched. A stale-but-present tree fails as
+  `bun run build` would. Do not "improve" this into a staleness check without
+  re-reading project_install.go's package comment — the symlinked
+  `node_modules` in `copyLiveFixtureProject`/`copyFixtureProject` would be
+  written through.
+- `--no-install` (`ports.PrepareRequest.NoInstall`, `core.CompileOptions.NoInstall`,
+  wired like `NoInject`; NOT in the remote-cache key) → missing tree is
+  `core.ErrDependenciesMissing`. Install failure → `core.ErrDependencyInstallFailed`
+  (never `ErrPrepareFailed`). `--hermetic` never installs; Preflight's hermetic
+  check and the install gate share `projectNodeModulesPresent`.
+- `newProjectDir` in bunexec tests now creates an empty `node_modules/`
+  (models an installed project); `newUninstalledProjectDir` is the CI-checkout
+  shape. Real-bun proof: `TestLiveFixture_PrepareInstallsMissingNodeModules`
+  (skips under -short). CI's `github-action-selftest` job stages the fixture
+  WITHOUT `bun install` on purpose and guards that precondition.
 
 ## Route exclusion (`--exclude-route`, `build.exclude_routes`) — shipped 2026-08-22
 

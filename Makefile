@@ -1,4 +1,4 @@
-.PHONY: help build supervisor static-server test test-short test-integration test-race bench coverage check-coverage fuzz-smoke check-arch check-embedded-blobs lint fmt verify clean e2e-runtime-smoke docs check-docs-freshness schema check-schema-freshness
+.PHONY: help build supervisor static-server test test-short test-integration test-race bench coverage check-coverage fuzz-smoke check-arch check-embedded-blobs lint fmt verify clean e2e-runtime-smoke docs check-docs-freshness schema check-schema-freshness advisories vulncheck
 
 check-arch:  ##  Run hexagonal architecture purity test suite
 	@echo "Checking hexagonal architecture purity..."
@@ -27,6 +27,11 @@ check-docs-freshness:  ##  Verify docs/Roadmap.md/Shipped.md/Features.md/items m
 # comment) so editors can offer inline validation/completion for
 # .pokkum.yaml without it drifting from the real Go types the way a
 # hand-written schema would. `make schema` regenerates it.
+# Network-dependent (OSV.dev + GitHub API), so deliberately not part of verify.
+# Set GITHUB_TOKEN to avoid GitHub's unauthenticated rate limit.
+advisories:  ##  Refresh the scanner's embedded Bun/SvelteKit advisory snapshot from OSV.dev and GitHub
+	@go run ./scripts/snapshot-advisories
+
 schema:  ##  Regenerate schema/pokkum.schema.json from internal/ports/config.go
 	@echo "Regenerating schema/pokkum.schema.json from internal/ports/config.go..."
 	@go run ./scripts/gen-schema
@@ -118,6 +123,11 @@ SUPERVISOR_BIN := ./internal/adapters/supervisor/bin
 # bump cannot leave this behind.
 GO_PINNED_TOOLCHAIN := go$(shell awk '/^go [0-9]/{print $$2; exit}' go.mod)
 
+# Both PID-1 binaries are built with -tags nethttpomithttp2: they serve plain
+# HTTP/1.1 only, so net/http's bundled HTTP/2 stack is unreachable code
+# (-0.4 MB pokkum-static, -0.6 MB pokkum-init, measured 2026-12-05). The tag is
+# mirrored in internal/adapters/staticserver/blob_freshness_test.go, which also
+# reads it back out of the embedded blobs' build info.
 supervisor:  ##  Cross-compile + zstd-compress supervisor binaries for Linux amd64/arm64
 	@echo "Building + compressing supervisor binaries..."
 	@mkdir -p $(SUPERVISOR_BIN)
@@ -126,6 +136,7 @@ supervisor:  ##  Cross-compile + zstd-compress supervisor binaries for Linux amd
 		GOTOOLCHAIN=$(GO_PINNED_TOOLCHAIN) CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build \
 			-trimpath \
 			-buildvcs=false \
+			-tags nethttpomithttp2 \
 			-ldflags "-s -w" \
 			-o $$stage/pokkum-init-linux-$$arch \
 			./supervisor/cmd/pokkum-init || { rm -rf $$stage; exit 1; }; \
@@ -152,6 +163,7 @@ static-server:  ##  Cross-compile + zstd-compress static server binaries for Lin
 		GOTOOLCHAIN=$(GO_PINNED_TOOLCHAIN) CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build \
 			-trimpath \
 			-buildvcs=false \
+			-tags nethttpomithttp2 \
 			-ldflags "-s -w" \
 			-o $$stage/pokkum-static-linux-$$arch \
 			./supervisor/cmd/pokkum-static || { rm -rf $$stage; exit 1; }; \
@@ -238,7 +250,7 @@ fuzz-smoke:  ##  Run every FuzzXxx target briefly (30s each); see scripts/run-fu
 # 1.26.6 for weeks. Building with the local toolchain makes the two equal by
 # construction. Keep this version identical to the one in .github/workflows/
 # ci.yml and release.yml; cmd/pokkum/lintversion_test.go fails if they drift.
-GOLANGCI_LINT := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+GOLANGCI_LINT := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
 lint:  ##  Run golangci-lint
 	@echo "Running linters..."
@@ -281,6 +293,14 @@ verify:  ##  Full agent verification suite: fmt+vet, lint, adapter tests, CLI bu
 	@echo "  Regenerates schema/pokkum.schema.json from internal/ports/config.go and fails if that"
 	@echo "  changes anything -- see scripts/check-schema-freshness.sh."
 	@$(MAKE) check-schema-freshness
+	@echo ""
+	@echo "Extra (beyond the 5 canonical steps) - govulncheck, exactly as CI runs it..."
+	@echo "  A newly published advisory against an indirect dependency fails CI with no code change;"
+	@echo "  this catches it before a push. Needs network access to the Go vulnerability database."
+	@$(MAKE) vulncheck
+
+vulncheck:  ##  Run govulncheck over the module, matching CI's 'Run govulncheck' step
+	@go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 clean:  ##  Clean build artifacts
 	@echo "Cleaning build artifacts..."
